@@ -7,7 +7,7 @@ const CATEGORIES = [
   ["water", "🥤", "💧", "🚽", "#183f4a"],
 ];
 
-export async function initActionPlan(appData, dbx) {
+export async function initActionPlan(appData, getFileUrl) {
   const container = document.getElementById("action-plan-steps");
   const stepCount = document.getElementById("action-plan-step-count");
   const previousButton = document.getElementById("action-plan-previous");
@@ -42,7 +42,7 @@ export async function initActionPlan(appData, dbx) {
   };
   showStep(currentStep);
 
-  await Promise.all(steps.slice(1).map((step) => loadActionPlanImage(step, dbx)));
+  await Promise.all(steps.slice(1).map((step) => loadActionPlanImage(step, getFileUrl)));
 }
 
 function createThermometerStep(appData, levels) {
@@ -96,13 +96,12 @@ function createImageStep(fileName, imageId) {
   return step;
 }
 
-async function loadActionPlanImage(step, dbx) {
+async function loadActionPlanImage(step, getFileUrl) {
   const image = step.querySelector("img");
   const loading = step.querySelector("span");
   image.onload = () => setupDrawingCanvas(step);
   try {
-    const response = await dbx.filesGetTemporaryLink({ path: `/actionPlan/${step.dataset.fileName}` });
-    image.src = response.result.link;
+    image.src = await getFileUrl(`actionPlan/${step.dataset.fileName}`);
     image.hidden = false;
     loading.remove();
   } catch (error) {

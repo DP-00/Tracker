@@ -1,15 +1,128 @@
 import { getCodeFromUrl, hasRedirectedFromAuth, doAuth, fetchFile, saveFileToDropbox } from "./dropbox.js";
 import { initActionPlan } from "./action-plan.js";
 
-const REDIRECT_URI = `${window.location.origin}/Tracker/`; //"http://localhost:8000/";
-// const REDIRECT_URI = "http://localhost:8000/"; //"http://localhost:8000/";
+const USE_LOCAL_DATA = true; // true loads from ./data; false uses Dropbox
+// const REDIRECT_URI = `${window.location.origin}/Tracker/`; //"http://localhost:8000/";
+const REDIRECT_URI = "http://localhost:8000/"; //"http://localhost:8000/";
 const CLIENT_ID = "7ctgzhwolmiq6kc"; // <-- your client id
-let dbxAuth = new Dropbox.DropboxAuth({ clientId: CLIENT_ID });
-let dbx = new Dropbox.Dropbox({ auth: dbxAuth });
-
+const dbxAuth = USE_LOCAL_DATA ? null : new Dropbox.DropboxAuth({ clientId: CLIENT_ID });
+const dbx = USE_LOCAL_DATA ? null : new Dropbox.Dropbox({ auth: dbxAuth });
+const WEEKLY_PLAN_FIELDS = [
+  { key: "mti", label: "MTI" },
+  { key: "food", label: "FD" },
+  { key: "mtii", label: "MTII" },
+  { key: "evening", label: "ET", options: "weeklyTasks" },
+];
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MONTHLY_PLAN_WEEKS = ["W1", "W2", "W3", "W4", "W5"];
+const DAILY_QUEST_ORDER = ["morning", "mainTasksI", "lunchBreak", "mainTasksII", "cleanup", "evening"];
+const TODAY_PLAN_GROUPS = ["mainTasksI", "mainTasksII", "evening"];
+const TODAY_PLAN_ADD_GROUPS = ["mainTasksI", "mainTasksII"];
+const TODAY_EXTRA_PLAN_FIELDS = { mainTasksI: "mtiExtras", mainTasksII: "mtiiExtras" };
+const WEEKLY_TASK_STATS = [
+  { icon: "🌐", stat: "ifWt_passiveFun" },
+  { icon: "🔠", stat: "ifWt_german" },
+  { icon: "🤝", stat: "ifwt_volo" },
+  { icon: "💭", stat: "ifWt_psychology" },
+  { icon: "🏐", stat: "ifWt_sport" },
+  { icon: "🎮", stat: "ifWt_activeFun" },
+  { icon: "🎯", stat: "ifWt_monthlyGoals" },
+];
 let appData = null;
+let dailyPlanTarget = "today";
 let rewardLockedUntil = 0;
 let randomTools = [];
+let rewardCloseHandler = null;
+let saveToastTimer;
+
+async function readDataFile(file) {
+  if (!USE_LOCAL_DATA) return fetchFile(dbx, file);
+  const savedData = localStorage.getItem(`tracker-local-${file}`);
+  if (savedData) return savedData;
+
+  const fileUrl = new URL(`data/${file}`, import.meta.url);
+  const response = await fetch(fileUrl);
+  if (!response.ok) throw new Error(`Unable to load local data file "${file}": ${response.status}`);
+  return response.text();
+}
+
+async function saveDataFile(file, content) {
+  if (!USE_LOCAL_DATA) return saveFileToDropbox(dbx, file, content);
+  localStorage.setItem(`tracker-local-${file}`, content);
+}
+
+async function mergePlanDefaults() {
+  const fileUrl = new URL("data/data.json", import.meta.url);
+  const response = await fetch(fileUrl);
+  if (!response.ok) throw new Error(`Unable to load plan defaults: ${response.status}`);
+  const template = JSON.parse(await response.text()).plan;
+  appData.plan ||= {};
+  const plan = appData.plan;
+  const oldSettings = plan.settings || {};
+  plan.weeklyTasks ||= oldSettings.weeklyTasks || [];
+  plan.yearlyTasks ||= oldSettings.yearlyTasks || oldSettings.projectOptions || [];
+  plan.project ??= plan.selectedProject;
+  plan.activityMinutesTarget ??= oldSettings.activityMinutesTarget;
+  delete plan.settings;
+  delete plan.selectedProject;
+
+  for (const [key, value] of Object.entries(template)) {
+    if (["weeklyPlan", "monthlyAssignments", "monthlyTasks", "weeklyAssignments", "settings"].includes(key)) continue;
+    if (plan[key] === undefined || (Array.isArray(value) && !plan[key].length)) plan[key] = value;
+  }
+  if (!plan.monthlyPlan || typeof plan.monthlyPlan !== "object" || Array.isArray(plan.monthlyPlan)) {
+    plan.monthlyPlan = {};
+  }
+  for (const week of MONTHLY_PLAN_WEEKS) {
+    if (typeof plan.monthlyPlan[week] !== "string") {
+      plan.monthlyPlan[week] = template.monthlyPlan?.[week] || "";
+    }
+  }
+  plan.weeklyPlan ||= {};
+  for (const day of WEEKDAYS) {
+    if (plan.weeklyPlan[day] === undefined) plan.weeklyPlan[day] = template.weeklyPlan?.[day] || {};
+  }
+  plan.dailyQuestGroups ||= {};
+  for (const [groupId, templateGroup] of Object.entries(template.dailyQuestGroups || {})) {
+    plan.dailyQuestGroups[groupId] ||= templateGroup;
+    if (templateGroup.planEditor) {
+      plan.dailyQuestGroups[groupId].planEditor ||= {};
+      for (const [key, value] of Object.entries(templateGroup.planEditor)) {
+        if (plan.dailyQuestGroups[groupId].planEditor[key] === undefined) {
+          plan.dailyQuestGroups[groupId].planEditor[key] = value;
+        }
+      }
+    }
+    if (plan.dailyQuestGroups[groupId].collapsedByDefault === undefined && templateGroup.collapsedByDefault !== undefined) {
+      plan.dailyQuestGroups[groupId].collapsedByDefault = templateGroup.collapsedByDefault;
+    }
+  }
+}
+
+async function listDataFolder(path) {
+  if (!USE_LOCAL_DATA) {
+    return (await dbx.filesListFolder({ path: `/${path}` })).result.entries;
+  }
+
+  const folderUrl = new URL(`data/${path}/`, import.meta.url);
+  const response = await fetch(folderUrl);
+  if (!response.ok) throw new Error(`Unable to list local data folder "${path}": ${response.status}`);
+
+  const document = new DOMParser().parseFromString(await response.text(), "text/html");
+  return Array.from(document.querySelectorAll("a[href]"))
+    .map((link) => new URL(link.getAttribute("href"), folderUrl))
+    .filter((url) => url.origin === folderUrl.origin && url.pathname.startsWith(folderUrl.pathname) && !url.pathname.endsWith("/"))
+    .map((url) => {
+      const name = decodeURIComponent(url.pathname.slice(folderUrl.pathname.length));
+      return { ".tag": "file", name, path_display: `/${path}/${name}` };
+    });
+}
+
+async function getDataFileUrl(path) {
+  if (USE_LOCAL_DATA) return new URL(`data/${path.replace(/^\/+/, "")}`, import.meta.url).href;
+  const response = await dbx.filesGetTemporaryLink({ path: `/${path.replace(/^\/+/, "")}` });
+  return response.result.link;
+}
 
 function trackerDate(now = new Date()) {
   const d = new Date(now);
@@ -17,11 +130,171 @@ function trackerDate(now = new Date()) {
   return d;
 }
 
+function getWeekStart(dateString) {
+  const date = new Date(`${dateString}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+  return date.toISOString().slice(0, 10);
+}
+
+function getWeekdayForDate(dateString) {
+  return new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" })
+    .format(new Date(`${dateString}T00:00:00Z`));
+}
+
+function addDays(dateString, days) {
+  const date = new Date(`${dateString}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function isValidDateKey(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 const today = trackerDate().toISOString().split("T")[0];
-const dayOfWeek = trackerDate().toLocaleString("default", { weekday: "long" });
+const dayOfWeek = getWeekdayForDate(today);
 const dayOfMonth = trackerDate().getDate();
 const dayOfYear = Math.floor((trackerDate() - new Date(trackerDate().getFullYear(), 0, 0)) / (1000 * 60 * 60 * 24));
 const month = trackerDate().toLocaleString("default", { month: "short" });
+
+function ensureWeeklyPlan() {
+  const plan = (appData.plan ||= {});
+  const currentWeeklyPlan = plan.weeklyPlan || {};
+  const datePlans = Object.fromEntries(Object.entries(currentWeeklyPlan)
+    .filter(([key]) => /^\d{4}-\d{2}-\d{2}$/.test(key)));
+  const tomorrowDate = addDays(today, 1);
+  const legacyTomorrowPlan = currentWeeklyPlan[tomorrowDate];
+  if (legacyTomorrowPlan) {
+    const tomorrowPlan = plan.tomorrow?.date === tomorrowDate
+      ? plan.tomorrow
+      : { date: tomorrowDate };
+    for (const extraField of Object.values(TODAY_EXTRA_PLAN_FIELDS)) {
+      if (tomorrowPlan[extraField] === undefined && Array.isArray(legacyTomorrowPlan[extraField])) {
+        tomorrowPlan[extraField] = legacyTomorrowPlan[extraField];
+      }
+    }
+    plan.tomorrow = tomorrowPlan;
+    delete datePlans[tomorrowDate];
+  }
+  const legacyMonth = new Intl.DateTimeFormat("en-US", { month: "long" }).format(trackerDate());
+  const fallbackMainTask = plan.monthlyTasks?.[legacyMonth]?.[0] || "";
+  const legacyMainAssignments = plan.monthlyAssignments || {};
+  const legacyEveningAssignments = plan.weeklyAssignments || {};
+
+  plan.weeklyPlan = {
+    ...Object.fromEntries(WEEKDAYS.map((day) => {
+      const existing = currentWeeklyPlan[day] || {};
+      const defaults = {};
+      for (const config of Object.values(plan.dailyQuestGroups || {})) {
+        const editor = config.planEditor;
+        if (!editor?.weeklyField) continue;
+        if (editor.weeklyTaskId !== undefined) {
+          defaults[editor.weeklyField] = config.tasks?.find((task) => task.id === editor.weeklyTaskId)?.text || "";
+        } else if (editor.legacySource === "monthlyAssignments") {
+          defaults[editor.weeklyField] = legacyMainAssignments[day] || fallbackMainTask;
+        } else if (editor.legacySource === "weeklyAssignments") {
+          defaults[editor.weeklyField] = legacyEveningAssignments[day] || "";
+        }
+      }
+
+      const dayPlan = {};
+      for (const field of WEEKLY_PLAN_FIELDS) {
+        const currentValue = existing[field.key];
+        dayPlan[field.key] = typeof currentValue === "string" ? currentValue : defaults[field.key] || "";
+      }
+      return [day, dayPlan];
+    })),
+    ...datePlans,
+  };
+  plan.weeklyTasks = [...new Set([
+    ...(plan.weeklyTasks || []),
+    ...Object.values(currentWeeklyPlan).map((dayPlan) => dayPlan?.evening),
+    ...Object.values(legacyEveningAssignments),
+  ])].filter((task) => typeof task === "string" && task);
+  if (!plan.yearlyTasks.includes(plan.project)) plan.project = plan.yearlyTasks[0] || "";
+
+  delete plan.monthlyAssignments;
+  delete plan.monthlyTasks;
+  delete plan.weeklyAssignments;
+}
+
+function getDailyQuestTasks(groupId, dateString = today, todayData = appData.today) {
+  const config = appData.plan?.dailyQuestGroups?.[groupId];
+  const tasks = config?.tasks || [{
+    id: "primary",
+    text: todayData?.dailyQuests?.[groupId]?.task || "",
+    time: config?.time,
+  }];
+  const weekday = getWeekdayForDate(dateString);
+
+  const scheduledTasks = tasks.filter((task) => {
+    const days = Array.isArray(task.days) ? task.days : task.days ? [task.days] : [];
+    return !days.length || days.includes(weekday);
+  });
+  const allTasks = [...scheduledTasks, ...(todayData?.dailyQuests?.[groupId]?.extraTasks || [])];
+  const nonEmptyTasks = allTasks.filter((task) => String(task.text || "").trim());
+  const taskOrder = todayData?.dailyQuests?.[groupId]?.taskOrder;
+  if (!Array.isArray(taskOrder)) return nonEmptyTasks;
+
+  const orderIndex = new Map(taskOrder.map((id, index) => [String(id), index]));
+  return nonEmptyTasks
+    .map((task, index) => ({ task, index }))
+    .sort((a, b) => (orderIndex.get(String(a.task.id)) ?? Infinity) - (orderIndex.get(String(b.task.id)) ?? Infinity) || a.index - b.index)
+    .map(({ task }) => task);
+}
+
+function getPlanEditorTasks(groupId) {
+  if (dailyPlanTarget !== "tomorrow") return getDailyQuestTasks(groupId);
+
+  const date = addDays(today, 1);
+  const weekday = getWeekdayForDate(date);
+  const savedPlan = getSavedTomorrowPlan(date);
+  const tomorrowPlan = { ...(appData.plan.weeklyPlan[weekday] || {}), ...(savedPlan || {}) };
+  const tomorrowData = { dailyQuests: {} };
+
+  for (const id of TODAY_PLAN_GROUPS) {
+    const config = appData.plan.dailyQuestGroups[id];
+    const editor = config.planEditor;
+    const extraField = TODAY_EXTRA_PLAN_FIELDS[id];
+    tomorrowData.dailyQuests[id] = {
+      task: tomorrowPlan[editor.weeklyField] || "",
+      done: false,
+      completed: {},
+      extraTasks: extraField && Array.isArray(tomorrowPlan[extraField])
+        ? tomorrowPlan[extraField]
+          .filter((text) => typeof text === "string" && text.trim())
+          .map((text, index) => ({ id: `tomorrow-${id}-${index}`, text, time: 0 }))
+        : [],
+    };
+  }
+
+  return getDailyQuestTasks(groupId, date, tomorrowData);
+}
+
+function getSavedTomorrowPlan(date) {
+  return appData.plan.tomorrow?.date === date ? appData.plan.tomorrow : null;
+}
+
+function isDailyQuestTaskComplete(groupState, task) {
+  return task.id === "primary" ? groupState?.done === true : groupState?.completed?.[task.id] === true;
+}
+
+function isRoutineComplete(todayData, dateString = today) {
+  return DAILY_QUEST_ORDER.every((groupId) => {
+    const tasks = getDailyQuestTasks(groupId, dateString, todayData);
+    return tasks.length > 0 && tasks.every((task) => isDailyQuestTaskComplete(todayData?.dailyQuests?.[groupId], task));
+  });
+}
+
+function areLimitsComplete(limits) {
+  return ["net", "bed", "snacks"].every((limit) => limits?.[limit] === true);
+}
+
+function areDailyGoalsComplete(todayData) {
+  return isRoutineComplete(todayData) && todayData.ifCheckIn && areLimitsComplete(todayData.limits) && todayData.ifFoodPlan && todayData.ifWater && appData.weekly.activityMinutes > appData.plan.activityMinutesTarget;
+}
 
 /* =========================
    INIT APP
@@ -32,48 +305,64 @@ window.onload = async function () {
   el.style.cssText += ";filter:drop-shadow(0 0 10px #fff)";
   setTimeout(() => (el.style.filter = ""), 1000);
 
-  if (!hasRedirectedFromAuth()) {
-    await doAuth(dbxAuth, REDIRECT_URI);
-    return;
-  }
-
   try {
-    dbxAuth.setCodeVerifier(window.sessionStorage.getItem("codeVerifier"));
-    const tokenResponse = await dbxAuth.getAccessTokenFromCode(REDIRECT_URI, getCodeFromUrl());
-    dbxAuth.setAccessToken(tokenResponse.result.access_token);
-    // clean URL
-    window.history.replaceState({}, document.title, window.location.pathname);
+    if (!USE_LOCAL_DATA) {
+      if (!hasRedirectedFromAuth()) {
+        await doAuth(dbxAuth, REDIRECT_URI);
+        return;
+      }
+
+      dbxAuth.setCodeVerifier(window.sessionStorage.getItem("codeVerifier"));
+      const tokenResponse = await dbxAuth.getAccessTokenFromCode(REDIRECT_URI, getCodeFromUrl());
+      dbxAuth.setAccessToken(tokenResponse.result.access_token);
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
     await loadData();
     await loadApp();
     initTabs("action-plan");
     initTabs("stats");
+    initTabs("weeklyPlan");
   } catch (error) {
-    console.error("Auth error:", error);
+    console.error("App initialization error:", error);
   }
 };
 
 async function loadData() {
-  appData = JSON.parse(await fetchFile(dbx, "data.json"));
-
-  if (appData.lastUpdated != today) {
-    await saveAndResetDay(appData.lastUpdated);
-    await generateQuests();
+  appData = JSON.parse(await readDataFile("data.json"));
+  await mergePlanDefaults();
+  const savedLocalProject = USE_LOCAL_DATA ? localStorage.getItem("tracker-selected-project") : null;
+  if (appData.plan.yearlyTasks.includes(savedLocalProject)) {
+    appData.plan.project = savedLocalProject;
   }
 
-  // ensurer as sometimes they were missing
-  if (!appData.today?.morningQ?.trim() || !appData.today?.mainQ?.trim() || !appData.today?.eveningQ?.trim()) await generateQuests();
+  if (!isValidDateKey(appData.lastUpdated)) {
+    throw new Error(`Invalid lastUpdated date: ${appData.lastUpdated}`);
+  }
+  if (appData.lastUpdated > today) {
+    throw new Error(`lastUpdated date is in the future: ${appData.lastUpdated}`);
+  }
+
+  let archiveActiveDay = true;
+  while (appData.lastUpdated < today) {
+    const archiveDate = appData.lastUpdated;
+    const nextDate = addDays(archiveDate, 1);
+    await saveAndResetDay(archiveDate, nextDate, nextDate === today, archiveActiveDay);
+    archiveActiveDay = false;
+  }
+
+  await initializeDailyQuests();
 }
 
 async function loadApp() {
   console.log("Loading app for date:", today);
-  loadQuests();
-  loadCleanUpTasks();
+  renderDailyQuests();
   loadCheckIn();
   renderDailyStats();
   renderRingsStats();
   renderMoodChart();
   await Promise.all([loadPlan(), loadTools()]);
-  await initActionPlan(appData, dbx);
+  await initActionPlan(appData, getDataFileUrl);
 }
 
 async function saveChanges() {
@@ -83,58 +372,132 @@ async function saveChanges() {
   }
   Object.keys(appData).forEach((key) => delete appData[key]);
   Object.assign(appData, orderedData);
-  await saveFileToDropbox(dbx, "data.json", JSON.stringify(appData, null, 2));
+  await saveDataFile("data.json", JSON.stringify(appData, null, 2));
 }
 
-async function saveAndResetDay(archiveDate = today) {
+function seedDailyPlanState(datedPlan, date = today) {
+  const datePlan = { ...appData.plan.weeklyPlan[getWeekdayForDate(date)], ...datedPlan };
+  for (const groupId of TODAY_PLAN_GROUPS) {
+    const config = appData.plan.dailyQuestGroups[groupId];
+    const field = config.planEditor.weeklyField;
+    const extraField = TODAY_EXTRA_PLAN_FIELDS[groupId];
+    const groupState = {
+      task: datePlan[field] || "",
+      done: false,
+      completed: {},
+      extraTasks: [],
+    };
+    if (!groupState.task && Object.prototype.hasOwnProperty.call(datedPlan, field)) {
+      groupState.planTaskRemoved = true;
+    }
+    if (extraField && Array.isArray(datePlan[extraField])) {
+      groupState.extraTasks = datePlan[extraField]
+        .filter((text) => typeof text === "string" && text.trim())
+        .map((text, index) => {
+          const task = { id: `planned-${date}-${groupId}-${index}`, text, time: 0 };
+          groupState.completed[task.id] = false;
+          return task;
+        });
+    }
+    appData.today.dailyQuests[groupId] = groupState;
+  }
+}
+
+function createEmptyDailyRecord() {
+  return {
+    mainTasks: { mainTasksI: false, mainTasksII: false },
+    moodScore: 0,
+    moodNote: "",
+    moodNoteO: false,
+    moodNoteCH: false,
+    moodNoteA: false,
+    limits: { net: false, bed: false, snacks: false },
+  };
+}
+
+function ensureDailyRecord(dateKey) {
+  appData.daily ||= {};
+  let entry = appData.daily[dateKey];
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    entry = createEmptyDailyRecord();
+    appData.daily[dateKey] = entry;
+    return entry;
+  }
+
+  const defaults = createEmptyDailyRecord();
+  for (const [key, value] of Object.entries(defaults)) {
+    if (entry[key] === undefined) entry[key] = value;
+  }
+  entry.mainTasks = {
+    ...defaults.mainTasks,
+    ...(entry.mainTasks && typeof entry.mainTasks === "object" && !Array.isArray(entry.mainTasks)
+      ? entry.mainTasks
+      : {}),
+  };
+  entry.limits = {
+    ...defaults.limits,
+    ...(entry.limits && typeof entry.limits === "object" && !Array.isArray(entry.limits)
+      ? entry.limits
+      : {}),
+  };
+  return entry;
+}
+
+function archiveDailyRecord(dateKey, todayData, updateExisting) {
+  const entry = ensureDailyRecord(dateKey);
+  if (!updateExisting) return;
+
+  entry.mainTasks.mainTasksI = todayData.dailyQuests?.mainTasksI?.done === true
+    || entry.mainTasks.mainTasksI === true;
+  entry.mainTasks.mainTasksII = todayData.dailyQuests?.mainTasksII?.done === true
+    || entry.mainTasks.mainTasksII === true;
+  if (Number(todayData.moodScore) > 0) entry.moodScore = Number(todayData.moodScore);
+  if (typeof todayData.moodNote === "string" && todayData.moodNote.trim()) {
+    entry.moodNote = todayData.moodNote;
+  }
+  entry.moodNoteO = todayData.moodNoteO === true || entry.moodNoteO === true;
+  entry.moodNoteCH = todayData.moodNoteCH === true || entry.moodNoteCH === true;
+  entry.moodNoteA = todayData.moodNoteA === true || entry.moodNoteA === true;
+  for (const key of ["net", "bed", "snacks"]) {
+    entry.limits[key] = todayData.limits?.[key] === true || entry.limits[key] === true;
+  }
+}
+
+async function saveAndResetDay(archiveDate, nextDate, persist = true, archiveActiveDay = true) {
   console.log("Saving and resetting day:", archiveDate);
   const t = appData.today;
   const w = appData.weekly;
   const m = appData.monthly;
   const y = appData.yearly;
   // update yearly stats
-  if (t.ifMorningQ && t.ifMainQ && t.ifEveningQ && t.ifCleanUp && t.ifActivityMinutes && t.ifCheckIn && t.ifFoodPlan && t.ifWater && t.ifLimits) y.perfectDays++;
-  if (t.ifMorningQ && t.ifMainQ && t.ifEveningQ) y.routine++;
-  if (t.ifCleanUp) y.cleanUp++;
+  const routineComplete = isRoutineComplete(t, archiveDate);
+  const limitsComplete = areLimitsComplete(t.limits);
+  if (routineComplete && limitsComplete && t.ifActivityMinutes && t.ifCheckIn && t.ifFoodPlan && t.ifWater) y.perfectDays++;
+  if (routineComplete) y.routine++;
+  if (limitsComplete) y.limits++;
   if (t.ifCheckIn) y.checkIn++;
-  if (t.ifFoodPlan && t.ifWater && t.ifLimits) y.foodPlan++;
-  if (t.ifActivityMinutes) y.activityMinutes = y.activityMinutes + t.activityMinutes;
+  if (t.ifFoodPlan && t.ifWater) y.foodPlan++;
 
   // update monthly stats
-  if (t.ifMorningQ && t.ifMainQ && t.ifEveningQ) m.routine++;
-  if (t.ifCleanUp) m.cleanUp++;
+  if (routineComplete) m.routine++;
+  if (limitsComplete) m.limits++;
   if (t.ifCheckIn) m.checkIn++;
-  if (t.ifFoodPlan && t.ifWater && t.ifLimits) m.foodPlan++;
-  if (t.ifActivityMinutes) m.activityMinutes = m.activityMinutes + t.activityMinutes;
+  if (t.ifFoodPlan && t.ifWater) m.foodPlan++;
 
-  if (t.ifEveningQ) {
-    let weeklyTask = t.eveningQ;
-    if (weeklyTask.includes("Passive Fun")) {
-      w.ifWt_passiveFun = true;
-    } else if (weeklyTask.includes("German")) {
-      w.ifWt_german = true;
-    } else if (weeklyTask.includes("Sport")) {
-      w.ifWt_sport = true;
-    } else if (weeklyTask.includes("Psychology")) {
-      w.ifWt_psychology = true;
-    } else if (weeklyTask.includes("Monthly Goals")) {
-      w.ifWt_monthlyGoals = true;
-    } else if (weeklyTask.includes("Active Fun")) {
-      w.ifWt_activeFun = true;
-    } else if (weeklyTask.includes("Volo")) {
-      w.ifwt_volo = true;
-    }
+  if (t.dailyQuests?.evening?.done) {
+    const weeklyTask = t.dailyQuests.evening.task || "";
+    const stat = WEEKLY_TASK_STATS.find(({ icon }) => weeklyTask.trim().startsWith(icon));
+    if (stat) w[stat.stat] = true;
   }
 
-  delete appData.today.worryBox;
-  appData.daily[archiveDate] = { ...appData.today };
+  archiveDailyRecord(archiveDate, t, archiveActiveDay);
 
-  const week = (d) => {
-    d = new Date(d);
-    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-    return d.toISOString().slice(0, 10);
-  };
-  const isNewWeek = week(appData.lastUpdated) !== week(today);
+  const isNewWeek = getWeekStart(archiveDate) !== getWeekStart(nextDate);
+
+  if (isNewWeek && w.activityMinutes >= appData.plan.activityMinutesTarget) {
+    m.activityMinutes++;
+    y.activityMinutes++;
+  }
 
   if (isNewWeek) {
     appData.weekly = {
@@ -149,10 +512,10 @@ async function saveAndResetDay(archiveDate = today) {
     };
   }
 
-  if (appData.lastUpdated?.slice(0, 7) !== today.slice(0, 7)) {
+  if (archiveDate.slice(0, 7) !== nextDate.slice(0, 7)) {
     appData.monthly = {
       routine: 0,
-      cleanUp: 0,
+      limits: 0,
       checkIn: 0,
       foodPlan: 0,
       activityMinutes: 0,
@@ -160,13 +523,8 @@ async function saveAndResetDay(archiveDate = today) {
   }
 
   appData.today = {
-    morningQ: "",
-    ifMorningQ: false,
-    mainQ: "",
-    ifMainQ: false,
-    eveningQ: "",
-    ifEveningQ: false,
-    ifCleanUp: false,
+    dailyQuests: {},
+    limits: { net: false, bed: false, snacks: false },
     ifCheckIn: false,
     moodScore: 0,
     moodNote: "",
@@ -175,21 +533,34 @@ async function saveAndResetDay(archiveDate = today) {
     moodNoteA: false,
     ifFoodPlan: false,
     ifWater: false,
-    ifLimits: false,
     ifActivityMinutes: false,
     activityMinutes: 0,
   };
 
-  appData.lastUpdated = today;
+  const tomorrowPlan = appData.plan?.tomorrow;
+  const legacyTodayPlan = appData.plan.weeklyPlan?.[nextDate];
+  const nextDayOverride = tomorrowPlan?.date === nextDate
+    ? tomorrowPlan
+    : legacyTodayPlan
+      ? {
+        mtiExtras: legacyTodayPlan.mtiExtras,
+        mtiiExtras: legacyTodayPlan.mtiiExtras,
+      }
+      : null;
+  if (nextDayOverride) seedDailyPlanState(nextDayOverride, nextDate);
+  if (!tomorrowPlan?.date || tomorrowPlan.date <= nextDate) delete appData.plan.tomorrow;
+  delete appData.plan.weeklyPlan[nextDate];
 
-  await saveChanges();
+  appData.lastUpdated = nextDate;
+
+  if (persist) await saveChanges();
 }
 
 // /* =========================
 //    QUESTS & TASKS
 // ========================= */
 
-async function loadTask(taskType, rewardType) {
+async function loadTask(taskType) {
   // console.log(appData.today[`${taskType}`]);
   // console.log(appData);
   // console.log(taskType, document.getElementById(`${taskType}-btn`));
@@ -208,10 +579,10 @@ async function loadTask(taskType, rewardType) {
   }
 
   document.getElementById(`${taskType}-btn`).onclick = async () => {
-    // console.log("Clicked", taskType, "rewardType:", rewardType);
+    const foodWasComplete = appData.today.ifFoodPlan && appData.today.ifWater;
     completeTask(taskType);
-    await generateReward(taskType, rewardType);
     await saveChanges();
+    if (!foodWasComplete && appData.today.ifFoodPlan && appData.today.ifWater) await generateReward("citation");
   };
 }
 
@@ -241,135 +612,192 @@ function completeTask(taskType) {
   renderDailyStats();
 }
 
-async function generateQuests() {
-  await generateMorningQuest();
-  await generateMainQuest();
-  await generateEveningQuest();
+async function initializeDailyQuests() {
+  ensureWeeklyPlan();
+  const plan = appData.plan || {};
+  const state = (appData.today.dailyQuests ||= {});
+  for (const date of Object.keys(plan.weeklyPlan)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && date < today) delete plan.weeklyPlan[date];
+  }
+  if (plan.tomorrow?.date && plan.tomorrow.date < today) delete plan.tomorrow;
+  const savedTomorrowPlan = plan.tomorrow?.date === today ? plan.tomorrow : null;
+  const legacyDatedPlan = plan.weeklyPlan[today];
+  const datedPlan = savedTomorrowPlan || legacyDatedPlan;
+  const todayPlan = { ...plan.weeklyPlan[dayOfWeek], ...(datedPlan || {}) };
+  const morningTasks = Array.isArray(plan.morningTasks) ? plan.morningTasks : [];
+
+  if (!state.morning) state.morning = { task: getRandomItem(morningTasks) || "", done: false };
+  if (!state.morning.task) state.morning.task = getRandomItem(morningTasks) || "";
+  if (typeof state.morning.done !== "boolean") state.morning.done = false;
+
+  for (const groupId of DAILY_QUEST_ORDER) {
+    const newGroupState = !state[groupId];
+    state[groupId] ||= {};
+    state[groupId].completed ||= {};
+    const extraPlanField = TODAY_EXTRA_PLAN_FIELDS[groupId];
+    if (newGroupState && datedPlan && extraPlanField) {
+      state[groupId].extraTasks = (datedPlan[extraPlanField] || [])
+        .filter((text) => typeof text === "string" && text.trim())
+        .map((text, index) => ({ id: `planned-${today}-${groupId}-${index}`, text, time: 0 }));
+    }
+    state[groupId].extraTasks ||= [];
+    for (const task of plan.dailyQuestGroups[groupId]?.tasks || []) {
+      if (typeof state[groupId].completed[task.id] !== "boolean") state[groupId].completed[task.id] = false;
+    }
+    for (const task of state[groupId].extraTasks) {
+      if (typeof state[groupId].completed[task.id] !== "boolean") state[groupId].completed[task.id] = false;
+    }
+  }
+
+  for (const [groupId, config] of Object.entries(plan.dailyQuestGroups)) {
+    const editor = config.planEditor;
+    if (!editor?.weeklyField) continue;
+    if (editor.weeklyTaskId === undefined) {
+      state[groupId] ||= { task: todayPlan[editor.weeklyField], done: false };
+      if (!state[groupId].task && !state[groupId].planTaskRemoved) state[groupId].task = todayPlan[editor.weeklyField];
+      if (typeof state[groupId].done !== "boolean") state[groupId].done = false;
+      continue;
+    }
+
+    const task = config.tasks?.find((item) => item.id === editor.weeklyTaskId);
+    if (task && task.text !== todayPlan[editor.weeklyField]) {
+      state[groupId].completed[task.id] = false;
+      task.text = todayPlan[editor.weeklyField];
+    }
+  }
+
+  if (savedTomorrowPlan) delete plan.tomorrow;
+  if (legacyDatedPlan) delete plan.weeklyPlan[today];
   await saveChanges();
 }
 
-async function loadQuests() {
-  loadTask("morningQ", "comic");
-  loadTask("mainQ", "citation");
-  loadTask("eveningQ", "citation");
-}
+function renderDailyQuests() {
+  const container = document.getElementById("daily-quest-groups");
+  const planGroups = appData.plan?.dailyQuestGroups || {};
+  const questState = appData.today.dailyQuests;
+  container.replaceChildren();
 
-async function generateMorningQuest() {
-  const text = await fetchFile(dbx, "MorningTasks.md");
-  const tasks = text.split("\n").filter((line) => line.trim());
-  appData.today[`morningQ`] = getRandomItem(tasks);
-}
+  DAILY_QUEST_ORDER.forEach((groupId) => {
+    const config = planGroups[groupId];
+    if (!config) return;
 
-async function generateMainQuest() {
-  const assignedTask = appData.plan?.monthlyAssignments?.[dayOfWeek];
-  if (assignedTask) {
-    appData.today.mainQ = assignedTask;
-    return;
-  }
+    const details = document.createElement("details");
+    details.className = "daily-quest-group";
+    details.open = config.collapsedByDefault !== true;
 
-  const text = await fetchFile(dbx, "MonthlyTasks.md");
-  const lines = text.split("\n");
-  const currentMonth = trackerDate().toLocaleString("default", {
-    month: "long",
-  });
+    const summary = document.createElement("summary");
+    const title = document.createElement("span");
+    title.className = "daily-quest-title";
+    title.textContent = config.title;
+    const progress = document.createElement("progress");
+    progress.className = "daily-quest-progress";
+    progress.setAttribute("aria-label", `${config.title} progress`);
+    summary.append(title, progress);
+    details.appendChild(summary);
 
-  let inSection = false;
-  for (const line of lines) {
-    if (line.startsWith("## " + currentMonth)) {
-      inSection = true;
-    } else if (line.startsWith("## ") && inSection) {
-      break;
-    } else if (inSection && line.trim()) {
-      appData.today[`mainQ`] = line.trim();
-      break;
-    }
-  }
-}
+    const taskList = document.createElement("div");
+    taskList.className = "daily-quest-list";
+    const tasks = getDailyQuestTasks(groupId);
 
-async function generateEveningQuest() {
-  const text = await fetchFile(dbx, "EveningTasks.md");
-  const tasks = text.split("\n").filter((line) => line.trim());
-
-  for (const t of tasks) {
-    const end = t.indexOf("]");
-    const condition = t.substring(1, end);
-
-    if (condition == dayOfWeek) {
-      appData.today[`eveningQ`] = t.substring(end + 1).trim();
-      break;
-    }
-  }
-}
-
-/* =========================
-   CLEAN-UP
-========================= */
-
-async function loadCleanUpTasks() {
-  const text = await fetchFile(dbx, "CleanUpTasks.md");
-  const lines = text.split("\n");
-
-  const list = document.getElementById("evening-list");
-  list.innerHTML = "";
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-
-    let task = trimmed;
-    let applicable = true;
-
-    if (trimmed.startsWith("[") && trimmed.includes("]")) {
-      const end = trimmed.indexOf("]");
-      const condition = trimmed.substring(1, end);
-      task = trimmed.substring(end + 1).trim();
-
-      if (condition !== dayOfWeek) applicable = false;
-    }
-
-    if (applicable) {
-      const li = document.createElement("li");
-
+    tasks.forEach((task) => {
+      const row = document.createElement("div");
+      row.className = "task-row daily-quest-row";
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
-      checkbox.addEventListener("change", (e) => {
-        const row = e.target.closest(".task-row");
-        row.classList.toggle("checked", e.target.checked);
+      checkbox.checked = isDailyQuestTaskComplete(questState[groupId], task);
+      row.classList.toggle("checked", checkbox.checked);
 
-        checkCleanUpTasks();
+      checkbox.addEventListener("change", async () => {
+        const routineWasComplete = isRoutineComplete(appData.today);
+        if (task.id === "primary") questState[groupId].done = checkbox.checked;
+        else questState[groupId].completed[task.id] = checkbox.checked;
+        row.classList.toggle("checked", checkbox.checked);
+        updateDailyQuestProgress(groupId, details, questState);
+        updateDailyQuestTotal();
+        renderDailyStats();
+        await saveChanges();
+        if (!routineWasComplete && isRoutineComplete(appData.today)) await generateReward("comic");
       });
 
-      const text = document.createElement("span");
-      text.textContent = task.replace(/^-+\s*/, "");
+      const text = document.createElement("div");
+      text.className = "daily-quest-item-text";
+      text.textContent = task.text;
+      renderLinkTask(text, task.text);
 
-      const wrapper = document.createElement("div");
-      wrapper.className = "task-row";
+      const duration = document.createElement("label");
+      duration.className = "daily-quest-duration";
+      const durationInput = document.createElement("input");
+      durationInput.type = "number";
+      durationInput.min = "0";
+      durationInput.step = "1";
+      durationInput.value = String(task.time ?? 0);
+      durationInput.className = "quest-duration-input";
+      durationInput.setAttribute("aria-label", `${task.text} minutes`);
+      const unit = document.createElement("small");
+      unit.textContent = "m";
+      duration.append(durationInput, unit);
 
-      wrapper.appendChild(text);
-      wrapper.appendChild(checkbox);
+      durationInput.addEventListener("change", async () => {
+        const minutes = Number(durationInput.value);
+        if (!Number.isFinite(minutes) || minutes < 0) {
+          durationInput.value = String(task.time ?? 0);
+          return;
+        }
+        if (task.id === "primary") config.time = minutes;
+        else task.time = minutes;
+        updateDailyQuestTotal();
+        await saveChanges();
+      });
 
-      li.appendChild(wrapper);
+      row.append(duration, text, checkbox);
+      taskList.appendChild(row);
+    });
 
-      list.appendChild(li);
-    }
-  }
+    details.appendChild(taskList);
+    container.appendChild(details);
+    updateDailyQuestProgress(groupId, details, questState);
+  });
+
+  updateDailyQuestTotal();
 }
 
-async function checkCleanUpTasks() {
-  const list = document.getElementById("evening-list");
-  const doneDiv = document.getElementById("evening-done");
-  const checkboxes = list.querySelectorAll('input[type="checkbox"]');
-  const allChecked = Array.from(checkboxes).every((cb) => cb.checked);
+function updateDailyQuestProgress(groupId, details, questState) {
+  const tasks = getDailyQuestTasks(groupId, today, { dailyQuests: questState });
+  const completed = tasks.filter((task) => isDailyQuestTaskComplete(questState[groupId], task)).length;
+  const progress = details.querySelector(".daily-quest-progress");
+  const allComplete = tasks.length > 0 && completed === tasks.length;
+  details.classList.toggle("all-tasks-complete", allComplete);
+  progress.max = Math.max(tasks.length, 1);
+  progress.value = completed;
+  progress.title = `${completed}/${tasks.length} complete`;
+  if (allComplete) details.open = false;
+}
 
-  if (allChecked) {
-    list.style.display = "none";
-    const comicUrl = await getRandomImg();
-    doneDiv.innerHTML = `<img src="${comicUrl}" style="width:100%; border-radius:8px;">`;
-    doneDiv.style.display = "block";
-    appData.today[`ifCleanUp`] = true;
-    renderDailyStats();
-    await saveChanges();
+function updateDailyQuestTotal() {
+  const planGroups = appData.plan?.dailyQuestGroups || {};
+  const questState = appData.today.dailyQuests || {};
+  let totalMinutes = 0;
+  let completedMinutes = 0;
+
+  for (const groupId of DAILY_QUEST_ORDER) {
+    const config = planGroups[groupId];
+    if (!config) continue;
+
+    const tasks = getDailyQuestTasks(groupId);
+    for (const task of tasks) {
+      const time = Math.max(Number(task.time) || 0, 0);
+      totalMinutes += time;
+      const complete = isDailyQuestTaskComplete(questState[groupId], task);
+      if (complete) completedMinutes += time;
+    }
   }
+
+  const formatTime = (minutes) => `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+  const progress = document.getElementById("daily-quest-time-progress");
+  progress.max = Math.max(totalMinutes, 1);
+  progress.value = completedMinutes;
+  progress.setAttribute("aria-valuetext", `${formatTime(completedMinutes)} complete; ${formatTime(totalMinutes - completedMinutes)} left`);
+  document.getElementById("daily-quest-remaining").textContent = formatTime(totalMinutes - completedMinutes);
 }
 
 // /* =========================
@@ -378,25 +806,48 @@ async function checkCleanUpTasks() {
 
 async function loadCheckIn() {
   loadMoodCheckIn();
-  loadTask("foodPlan", "comic");
-  loadTask("water", "citation");
-  loadTask("limits", "citation");
+  loadTask("foodPlan");
+  loadTask("water");
+  loadLimits();
   initActivityPicker();
+}
+
+function loadLimits() {
+  const limits = (appData.today.limits ||= { net: false, bed: false, snacks: false });
+  if (limits.net === undefined) limits.net = limits.stream === true;
+  delete limits.stream;
+  document.querySelectorAll("[data-limit]").forEach((button) => {
+    const limit = button.dataset.limit;
+    const label = document.querySelector(`[data-limit-label="${limit}"]`);
+    const markComplete = () => {
+      button.disabled = true;
+      button.style.opacity = "33%";
+      label.style.opacity = "33%";
+    };
+
+    if (limits[limit]) markComplete();
+    button.onclick = async () => {
+      const wereComplete = areLimitsComplete(limits);
+      limits[limit] = true;
+      markComplete();
+      renderDailyStats();
+      await saveChanges();
+      if (!wereComplete && areLimitsComplete(limits)) await generateReward("mem");
+    };
+  });
 }
 
 function loadMoodCheckIn() {
   const buttons = document.querySelectorAll(".mood-btn");
   buttons.forEach((button) => {
     button.onclick = async () => {
+      const isFirstMood = !appData.today.ifCheckIn;
       const score = Number(button.dataset.score);
       appData.today.moodScore = score;
-      appData.today.ifCheckIn = true;
       let ifO = appData.today.moodNoteO || false;
       let ifCH = appData.today.moodNoteCH || false;
       let ifA = appData.today.moodNoteA || false;
-      await saveChanges();
       updateMoodButtons();
-      renderDailyStats();
 
       const content = `
         <div class="mood-popup">
@@ -418,20 +869,23 @@ function loadMoodCheckIn() {
       const saveButton = document.getElementById("mood-note-save");
       if (saveButton) {
         saveButton.onclick = async () => {
+          appData.today.ifCheckIn = true;
           appData.today.moodNote = document.getElementById("mood-note-input").value.trim();
           appData.today.moodNoteO = document.getElementById("tracker_O").checked;
           appData.today.moodNoteCH = document.getElementById("tracker_CH").checked;
           appData.today.moodNoteA = document.getElementById("tracker_A").checked;
           await saveChanges();
           renderMoodChart();
+          renderDailyStats();
           closeReward();
 
           if (score === 1 || score === 2) {
             showScreen("action-plan");
             const tab = score === 1 ? "tools" : "action";
             document.querySelector(`#action-plan .tab-btn[data-tab="${tab}"]`).click();
-            if (score === 1) openRandomTool();
+            if (score === 1 && !isFirstMood) openRandomTool();
           }
+          if (isFirstMood) await generateReward("citation", score === 1 ? openRandomTool : null);
         };
       }
     };
@@ -449,11 +903,14 @@ function updateMoodButtons() {
 }
 
 function changeActivityMinutes(delta) {
+  const previousWeeklyMinutes = appData.weekly.activityMinutes;
   appData.today.activityMinutes = Math.max(0, Math.min(1000, appData.today.activityMinutes + delta));
   appData.weekly.activityMinutes = Math.max(0, Math.min(1000, appData.weekly.activityMinutes + delta));
   appData.today.ifActivityMinutes = true;
   renderDailyStats();
   document.getElementById("activity-minutes").textContent = appData.weekly.activityMinutes;
+  return previousWeeklyMinutes <= appData.plan.activityMinutesTarget
+    && appData.weekly.activityMinutes > appData.plan.activityMinutesTarget;
 }
 
 function initActivityPicker() {
@@ -463,8 +920,9 @@ function initActivityPicker() {
     await saveChanges();
   };
   document.getElementById("activity-increase").onclick = async () => {
-    changeActivityMinutes(15);
+    const crossedTarget = changeActivityMinutes(15);
     await saveChanges();
+    if (crossedTarget) await generateReward("citation");
   };
 }
 
@@ -472,31 +930,22 @@ function initActivityPicker() {
     REWARDS
 ========================= */
 
-// async function generateReward(rewardName, rewardType) {
-//   if (rewardType === "comic") {
-//     const url = await getRandomImg("/mems");
-//     appData.today[`${rewardName}Reward`] = `<img src="${url}" style="width:100%">`;
-//   } else if (rewardType === "citation") {
-//     appData.today[`${rewardName}Reward`] = await getRandomCitation();
-//   }
-//   openReward(appData.today[`${rewardName}Reward`]);
-// }
-
-async function generateReward(rewardName, rewardType) {
+async function generateReward(rewardType, onClose = null) {
   let content = "";
   if (rewardType === "comic") {
+    const url = await getRandomImg("/comics");
+    content = `<img src="${url}" style="width:100%">`;
+  } else if (rewardType === "mem") {
     const url = await getRandomImg("/mems");
     content = `<img src="${url}" style="width:100%">`;
   } else if (rewardType === "citation") {
     content = await getRandomCitation();
-  } else if (rewardType === "random-img") {
-    content = `<img src="https://loremflickr.com/320/240/animal,otter/all" style="width:100%">`;
   }
-  openReward(content);
+  openReward(content, onClose);
 }
 
 async function getRandomCitation() {
-  const text = await fetchFile(dbx, "Cytaty.md");
+  const text = await readDataFile("Cytaty.md");
   const lines = text.split("\n");
   const citations = lines.filter((line) => line.trim().startsWith("-")).map((line) => line.trim().substring(1).trim());
   return getRandomItem(citations);
@@ -504,11 +953,8 @@ async function getRandomCitation() {
 
 async function getRandomImg(path = "/comics") {
   try {
-    const response = await dbx.filesListFolder({
-      path: path,
-    });
-
-    const files = response.result.entries.filter((f) => f[".tag"] === "file");
+    const folder = path.replace(/^\/+/, "");
+    const files = (await listDataFolder(folder)).filter((f) => f[".tag"] === "file");
 
     if (files.length === 0) {
       console.warn("No img found!");
@@ -516,21 +962,18 @@ async function getRandomImg(path = "/comics") {
     }
 
     const randomFile = files[Math.floor(Math.random() * files.length)];
-    const linkResponse = await dbx.filesGetTemporaryLink({
-      path: path + "/" + randomFile.name,
-    });
-
-    return linkResponse.result.link;
+    return getDataFileUrl(`${folder}/${randomFile.name}`);
   } catch (err) {
     console.error("Error fetching img:", err);
     return null;
   }
 }
 
-function openReward(content) {
+function openReward(content, onClose = null) {
   const popup = document.getElementById("reward-popup");
   const box = document.getElementById("reward-content");
 
+  rewardCloseHandler = onClose;
   box.innerHTML = content;
   box.onclick = (e) => e.stopPropagation();
   popup.classList.add("active");
@@ -539,6 +982,9 @@ function openReward(content) {
 function closeReward() {
   if (Date.now() < rewardLockedUntil) return;
   document.getElementById("reward-popup").classList.remove("active");
+  const onClose = rewardCloseHandler;
+  rewardCloseHandler = null;
+  if (onClose) onClose();
 }
 
 window.closeReward = closeReward;
@@ -549,26 +995,31 @@ window.closeReward = closeReward;
 function renderDailyStats() {
   const t = appData.today;
   const w = appData.weekly;
+  const routineComplete = isRoutineComplete(t);
+  const limitsComplete = areLimitsComplete(t.limits);
+  const perfectDay = routineComplete && limitsComplete && t.ifCheckIn && t.ifActivityMinutes && t.ifFoodPlan && t.ifWater;
 
-  if (t.ifMorningQ && t.ifMainQ && t.ifEveningQ && t.ifCleanUp && t.ifCheckIn && t.ifActivityMinutes && t.ifFoodPlan && t.ifWater && t.ifLimits) document.getElementById("daily-stats-perfect").classList.add("complete");
-  if (t.ifMorningQ && t.ifMainQ && t.ifEveningQ) document.getElementById("daily-stats-quests").classList.add("complete");
-  if (t.ifCleanUp) document.getElementById("daily-stats-cleanUp").classList.add("complete");
-  if (t.ifCheckIn) document.getElementById("daily-stats-mood").classList.add("complete");
-  if (t.ifActivityMinutes) document.getElementById("daily-stats-activityMinutes").classList.add("complete");
-  if (t.ifFoodPlan && t.ifWater && t.ifLimits) document.getElementById("daily-stats-food").classList.add("complete");
+  document.getElementById("daily-stats-perfect").classList.toggle("complete", perfectDay);
+  document.getElementById("daily-stats-quests").classList.toggle("complete", routineComplete);
+  document.getElementById("daily-stats-limits").classList.toggle("complete", limitsComplete);
+  document.getElementById("daily-stats-mood").classList.toggle("complete", t.ifCheckIn);
+  document.getElementById("daily-stats-activityMinutes").classList.toggle("complete", t.ifActivityMinutes);
+  document.getElementById("daily-stats-food").classList.toggle("complete", t.ifFoodPlan && t.ifWater);
 
-  if (w.ifWt_passiveFun) document.getElementById("daily-stats-wt_passiveFun").classList.add("complete");
-  if (w.ifWt_german) document.getElementById("daily-stats-wt_german").classList.add("complete");
-  if (w.ifWt_sport) document.getElementById("daily-stats-wt_sport").classList.add("complete");
-  if (w.ifWt_psychology) document.getElementById("daily-stats-wt_psychology").classList.add("complete");
-  if (w.ifWt_monthlyGoals) document.getElementById("daily-stats-wt_monthlyGoals").classList.add("complete");
-  if (w.ifWt_activeFun) document.getElementById("daily-stats-wt_activeFun").classList.add("complete");
-  if (w.ifWt_volo) document.getElementById("daily-stats-wt_volo").classList.add("complete");
+  document.getElementById("daily-stats-wt_passiveFun").classList.toggle("complete", w.ifWt_passiveFun);
+  document.getElementById("daily-stats-wt_german").classList.toggle("complete", w.ifWt_german);
+  document.getElementById("daily-stats-wt_sport").classList.toggle("complete", w.ifWt_sport);
+  document.getElementById("daily-stats-wt_psychology").classList.toggle("complete", w.ifWt_psychology);
+  document.getElementById("daily-stats-wt_monthlyGoals").classList.toggle("complete", w.ifWt_monthlyGoals);
+  document.getElementById("daily-stats-wt_activeFun").classList.toggle("complete", w.ifWt_activeFun);
+  document.getElementById("daily-stats-wt_volo").classList.toggle("complete", w.ifWt_volo);
 
   document.getElementById("daily-stats-perfect").textContent = `   ✨ ${appData.yearly.perfectDays || 0}`;
 }
 
 function setRingProgress(circle, percent) {
+  if (!circle) return;
+  percent = Number.isFinite(percent) ? percent : 0;
   percent = Math.max(0, Math.min(100, percent));
 
   const r = circle.getAttribute("r");
@@ -580,6 +1031,9 @@ function setRingProgress(circle, percent) {
 
 function setHalfRing(id, percent) {
   const el = document.getElementById(id);
+  if (!el) return;
+  percent = Number.isFinite(percent) ? percent : 0;
+  percent = Math.max(0, Math.min(100, percent));
   const length = el.getTotalLength();
   el.style.strokeDasharray = length;
   el.style.strokeDashoffset = length;
@@ -590,32 +1044,29 @@ function setHalfRing(id, percent) {
 function updateAllRings(monthlyValues, yearlyValues, rainbowValues) {
   monthlyValues.forEach((val, i) => {
     const ring = document.getElementById("ring" + (i + 1));
-    setRingProgress(ring, val * 100);
+    setRingProgress(ring, (Number.isFinite(val) ? val : 0) * 100);
   });
 
   yearlyValues.forEach((val, i) => {
     const ring = document.getElementById("overlay" + (i + 1));
     const label = document.getElementById("p" + (i + 1));
-    // console.log(`Updating overlay${i}: val=${val}, percent=${(val * 100).toFixed(0)}%`);
-
-    if (i != 4) label.textContent = (val * 100).toFixed(0) + "%";
-    setRingProgress(ring, val * 100);
+    const percent = (Number.isFinite(val) ? val : 0) * 100;
+    label.textContent = `${percent.toFixed(0)}%`;
+    setRingProgress(ring, percent);
   });
 
   rainbowValues.forEach((val, i) => {
-    setHalfRing("r" + (i + 1), val * 100);
+    setHalfRing("r" + (i + 1), (Number.isFinite(val) ? val : 0) * 100);
   });
 }
 
-// TODO: correct value computing
 function renderRingsStats() {
-  let m = appData.monthly;
-  let y = appData.yearly;
+  const m = appData.monthly;
+  const y = appData.yearly;
 
   updateAllRings(
-    [m.routine / dayOfMonth, m.cleanUp / dayOfMonth, m.foodPlan / dayOfMonth, m.activityMinutes / ((dayOfMonth * 333) / 7)],
-
-    [y?.routine / dayOfYear, y?.cleanUp / dayOfYear, y?.foodPlan / dayOfYear, y?.activityMinutes / ((dayOfYear * 333) / 7), y.cele12 / 12],
+    [m.activityMinutes / (dayOfMonth / 7), m.foodPlan / dayOfMonth, m.limits / dayOfMonth, m.checkIn / dayOfMonth, m.routine / dayOfMonth],
+    [y.activityMinutes / (dayOfYear / 7), y.foodPlan / dayOfYear, y.limits / dayOfYear, y.checkIn / dayOfYear, y.routine / dayOfYear],
 
     [(y?.wt_volo * 7) / dayOfYear, (y?.wt_activeFun * 7) / dayOfYear, (y?.wt_monthlyGoals * 7) / dayOfYear, (y?.wt_psychology * 7) / dayOfYear, (y?.wt_sport * 7) / dayOfYear, (y?.wt_german * 7) / dayOfYear, (y?.wt_passiveFun * 7) / dayOfYear],
   );
@@ -730,8 +1181,7 @@ function openMoodEntryEditor(dateKey, data = {}) {
   saveButton.onclick = async () => {
     let entry = appData.today;
     if (dateKey !== today) {
-      appData.daily = appData.daily || {};
-      entry = appData.daily[dateKey] || (appData.daily[dateKey] = {});
+      entry = ensureDailyRecord(dateKey);
     }
     entry.moodScore = moodScore;
     entry.moodNote = noteInput.value.trim();
@@ -753,80 +1203,371 @@ function openMoodEntryEditor(dateKey, data = {}) {
 ========================= */
 
 async function loadPlan() {
-  const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  ensureWeeklyPlan();
+  renderWeeklyPlan();
+  renderTodayPlanEditor();
+  renderMonthlyPlan();
+}
 
-  // Load weekly options and assignments
-  const [eveningText, monthlyText] = await Promise.all([fetchFile(dbx, "EveningTasks.md"), fetchFile(dbx, "MonthlyTasks.md")]);
-  const eveningLines = eveningText.split("\n").filter((line) => line.trim());
-  const savedWeeklyTasks = Array.isArray(appData.plan?.weeklyTasks) ? appData.plan.weeklyTasks : [];
-  const fileTasks = eveningLines.map((line) => line.match(/^\[[^\]]+\]\s*(.*)$/)?.[1] || line);
-  const eveningTasks = [...new Set([...savedWeeklyTasks, ...fileTasks].filter((task) => task && task !== "None"))];
-
-  const weeklyAssignments = {};
-  days.forEach((day) => {
-    const currentLine = eveningLines.find((line) => line.startsWith(`[${day}]`));
-    const match = currentLine?.match(/\[.*?\]\s*(.*)/);
-    if (match && match[1] && match[1] !== "None") weeklyAssignments[day] = match[1];
+function renderWeeklyPlan() {
+  const plan = appData.plan;
+  const rows = document.getElementById("weekly-plan-rows");
+  rows.replaceChildren();
+  WEEKDAYS.forEach((day) => {
+    const row = document.createElement("tr");
+    const dayCell = document.createElement("th");
+    dayCell.scope = "row";
+    dayCell.textContent = day.slice(0, 3).toUpperCase();
+    row.appendChild(dayCell);
+    WEEKLY_PLAN_FIELDS.forEach((field) => {
+      const cell = document.createElement("td");
+      const options = field.options ? plan[field.options] : null;
+      const control = options ? document.createElement("select") : document.createElement("input");
+      control.className = "weekly-plan-input";
+      control.dataset.day = day;
+      control.dataset.field = field.key;
+      control.setAttribute("aria-label", `${day} ${field.label}`);
+      if (options) {
+        const emptyOption = document.createElement("option");
+        emptyOption.value = "";
+        emptyOption.textContent = "—";
+        control.appendChild(emptyOption);
+        options.forEach((task) => {
+          const option = document.createElement("option");
+          option.value = task;
+          option.textContent = task;
+          control.appendChild(option);
+        });
+      } else {
+        control.type = "text";
+      }
+      control.value = appData.plan.weeklyPlan[day][field.key];
+      control.addEventListener(options ? "change" : "input", () => {
+        syncTodayPlanField(day, field.key, control.value);
+      });
+      cell.appendChild(control);
+      row.appendChild(cell);
+    });
+    rows.appendChild(row);
   });
 
-  // Load monthly options
-  const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-  const currentMonth = monthNames[trackerDate().getMonth()];
-  const monthlyLines = monthlyText.split("\n");
-  let inMonth = false;
-  const monthlyTasks = [];
-  for (const line of monthlyLines) {
-    if (line.startsWith("## " + currentMonth)) {
-      inMonth = true;
-    } else if (line.startsWith("## ")) {
-      inMonth = false;
-    } else if (inMonth && line.trim() && !line.startsWith("[")) {
-      monthlyTasks.push(line.trim());
+  document.getElementById("plan-save-weekly").onclick = saveWeeklyPlan;
+}
+
+function syncTodayPlanField(day, fieldKey, value) {
+  const targetDate = dailyPlanTarget === "tomorrow" ? addDays(today, 1) : today;
+  if (day !== getWeekdayForDate(targetDate)) return;
+  if (dailyPlanTarget === "tomorrow") {
+    const savedPlan = getSavedTomorrowPlan(targetDate);
+    const weeklyValue = appData.plan.weeklyPlan[day]?.[fieldKey];
+    if (savedPlan && Object.prototype.hasOwnProperty.call(savedPlan, fieldKey) && savedPlan[fieldKey] !== weeklyValue) return;
+  }
+
+  for (const groupId of TODAY_PLAN_GROUPS) {
+    const config = appData.plan.dailyQuestGroups[groupId];
+    if (config.planEditor?.weeklyField !== fieldKey || config.planEditor.weeklyTaskId !== undefined) continue;
+
+    const list = document.querySelector(`#today-plan-${groupId} .today-plan-task-list`);
+    if (!list) continue;
+
+    let input = list.querySelector('.today-plan-task-text[data-task-id="primary"]');
+    if (!input && value.trim()) {
+      const row = createTodayPlanTaskRow(groupId, { id: "primary", text: value }, list.children.length);
+      list.prepend(row);
+      input = row.querySelector("input");
+    }
+    if (input) input.value = value;
+  }
+}
+
+function renderMonthlyPlan() {
+  const projectSelect = document.getElementById("monthly-plan-project");
+  projectSelect.replaceChildren();
+  appData.plan.yearlyTasks.forEach((project) => {
+    const option = document.createElement("option");
+    option.value = project;
+    option.textContent = project;
+    projectSelect.appendChild(option);
+  });
+  projectSelect.value = appData.plan.project;
+
+  const weeks = document.getElementById("monthly-plan-weeks");
+  weeks.replaceChildren();
+  MONTHLY_PLAN_WEEKS.forEach((week) => {
+    const row = document.createElement("label");
+    row.className = "monthly-plan-week";
+    row.htmlFor = `monthly-plan-${week.toLowerCase()}`;
+    const label = document.createElement("span");
+    label.textContent = week;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.id = row.htmlFor;
+    input.className = "weekly-plan-input monthly-plan-input";
+    input.dataset.week = week;
+    input.value = appData.plan.monthlyPlan[week];
+    row.append(label, input);
+    weeks.appendChild(row);
+  });
+  document.getElementById("plan-save-monthly").onclick = saveMonthlyPlan;
+}
+
+function renderTodayPlanEditor() {
+  const date = new Date(`${today}T00:00:00Z`);
+  const dateNumber = String(date.getUTCDate()).padStart(2, "0");
+  const monthLabel = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" })
+    .format(date)
+    .toLocaleUpperCase();
+  document.getElementById("today-plan-date-label").textContent = `${dateNumber} ${monthLabel}`;
+  document.getElementById("today-plan-heading").textContent = dayOfWeek;
+  const targetCheckbox = document.getElementById("today-plan-target");
+  targetCheckbox.checked = dailyPlanTarget === "tomorrow";
+  targetCheckbox.onchange = () => {
+    dailyPlanTarget = targetCheckbox.checked ? "tomorrow" : "today";
+    renderTodayPlanEditor();
+  };
+  const container = document.getElementById("today-plan-tasks");
+  container.replaceChildren();
+
+  TODAY_PLAN_GROUPS.forEach((groupId) => {
+    const section = document.createElement("div");
+    section.className = "today-plan-section";
+    section.id = `today-plan-${groupId}`;
+    const header = document.createElement("div");
+    header.className = "today-plan-section-heading";
+    const heading = document.createElement("h4");
+    heading.textContent = appData.plan.dailyQuestGroups[groupId].title;
+    header.appendChild(heading);
+    if (TODAY_PLAN_ADD_GROUPS.includes(groupId)) {
+      const addButton = document.createElement("button");
+      addButton.type = "button";
+      addButton.className = "today-plan-add";
+      addButton.textContent = "+";
+      addButton.setAttribute("aria-label", `Add task to ${heading.textContent}`);
+      addButton.onclick = () => addTodayTask(groupId);
+      header.appendChild(addButton);
+    }
+    section.appendChild(header);
+
+    const list = document.createElement("div");
+    list.className = "today-plan-task-list";
+    getPlanEditorTasks(groupId).forEach((task, index) => {
+      list.appendChild(createTodayPlanTaskRow(groupId, task, index));
+    });
+    section.appendChild(list);
+    container.appendChild(section);
+  });
+  document.getElementById("today-plan-error").hidden = true;
+  document.getElementById("plan-save-daily").onclick = saveDailyPlan;
+  const saveButton = document.getElementById("plan-save-daily");
+  saveButton.setAttribute("aria-label", `Save ${dailyPlanTarget === "tomorrow" ? "tomorrow's" : "today's"} plan`);
+  saveButton.title = `Save ${dailyPlanTarget === "tomorrow" ? "tomorrow's" : "today's"} plan`;
+}
+
+function createTodayPlanTaskRow(groupId, task, index, isNew = false) {
+  const row = document.createElement("div");
+  row.className = "today-plan-task-row";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "today-plan-task-text";
+  input.value = task.text;
+  input.placeholder = isNew ? "New task" : "";
+  input.dataset.group = groupId;
+  input.dataset.taskId = String(task.id);
+  input.dataset.newTask = String(isNew);
+  input.required = true;
+  input.setAttribute("aria-label", `${appData.plan.dailyQuestGroups[groupId].title} task ${index + 1}`);
+  row.appendChild(input);
+  return row;
+}
+
+function addTodayTask(groupId) {
+  const list = document.querySelector(`#today-plan-${groupId} .today-plan-task-list`);
+  const taskId = `today-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const index = list.querySelectorAll(".today-plan-task-text").length;
+  const input = createTodayPlanTaskRow(groupId, { id: taskId, text: "" }, index, true);
+  list.appendChild(input);
+  input.querySelector("input").focus();
+  document.getElementById("today-plan-error").hidden = true;
+}
+
+function getDailyPlanInputs() {
+  const inputs = Array.from(document.querySelectorAll(".today-plan-task-text"));
+  const emptyInput = inputs.find((input) =>
+    !input.value.trim() && !["mainTasksI", "mainTasksII"].includes(input.dataset.group)
+  );
+  if (emptyInput) {
+    document.getElementById("today-plan-error").hidden = false;
+    emptyInput.focus();
+    return null;
+  }
+  document.getElementById("today-plan-error").hidden = true;
+  return inputs;
+}
+
+async function saveDailyPlan() {
+  const inputs = getDailyPlanInputs();
+  if (!inputs) return;
+  if (dailyPlanTarget === "tomorrow") {
+    await saveTomorrowPlan(inputs);
+    return;
+  }
+
+  const orderByGroup = new Map();
+  inputs.forEach((input) => {
+    const groupState = appData.today.dailyQuests[input.dataset.group];
+    const newText = input.value.trim();
+    if (!newText && ["mainTasksI", "mainTasksII"].includes(input.dataset.group)) {
+      if (input.dataset.taskId === "primary") {
+        groupState.task = "";
+        groupState.done = false;
+        groupState.planTaskRemoved = true;
+      } else {
+        groupState.extraTasks = groupState.extraTasks.filter((task) => String(task.id) !== input.dataset.taskId);
+        delete groupState.completed[input.dataset.taskId];
+      }
+      return;
+    }
+
+    let task;
+    if (input.dataset.newTask === "true") {
+      task = { id: input.dataset.taskId, text: newText, time: 0 };
+      groupState.extraTasks.push(task);
+      groupState.completed[task.id] = false;
+    } else {
+      task = input.dataset.taskId === "primary"
+        ? groupState
+        : groupState.extraTasks.find((extraTask) => String(extraTask.id) === input.dataset.taskId);
+    }
+    const currentText = input.dataset.taskId === "primary" ? task.task : task.text;
+    if (input.dataset.newTask !== "true" && newText !== currentText && input.dataset.taskId === "primary") {
+      task.task = newText;
+      task.done = false;
+      delete groupState.planTaskRemoved;
+    } else if (input.dataset.newTask !== "true" && newText !== currentText) {
+      task.text = newText;
+      groupState.completed[task.id] = false;
+    }
+    if (!orderByGroup.has(input.dataset.group)) orderByGroup.set(input.dataset.group, []);
+    orderByGroup.get(input.dataset.group).push(task.id === undefined ? input.dataset.taskId : task.id);
+  });
+  for (const [groupId, taskOrder] of orderByGroup) {
+    appData.today.dailyQuests[groupId].taskOrder = taskOrder;
+  }
+
+  renderDailyQuests();
+  renderTodayPlanEditor();
+  await saveChanges();
+  showSaveToast("Daily plan saved.");
+}
+
+function createTomorrowPlan(date, inputs) {
+  const weekday = getWeekdayForDate(date);
+  const existingPlan = getSavedTomorrowPlan(date);
+  const datePlan = { ...(appData.plan.weeklyPlan[weekday] || {}), ...(existingPlan || {}) };
+  for (const groupId of TODAY_PLAN_GROUPS) {
+    const field = appData.plan.dailyQuestGroups[groupId].planEditor.weeklyField;
+    const groupInputs = inputs.filter((input) => input.dataset.group === groupId);
+    const primaryInput = groupInputs.find((input) => input.dataset.taskId === "primary");
+
+    if (groupId === "evening") {
+      if (primaryInput) datePlan[field] = primaryInput.value.trim();
+      continue;
+    }
+
+    datePlan[field] = primaryInput?.value.trim() || "";
+    datePlan[TODAY_EXTRA_PLAN_FIELDS[groupId]] = groupInputs
+      .filter((input) => input.dataset.taskId !== "primary")
+      .map((input) => input.value.trim())
+      .filter(Boolean);
+  }
+  return { date, ...datePlan };
+}
+
+async function saveTomorrowPlan(inputs) {
+  const tomorrow = addDays(today, 1);
+  appData.plan.tomorrow = createTomorrowPlan(tomorrow, inputs);
+  delete appData.plan.weeklyPlan[tomorrow];
+  await saveChanges();
+  showSaveToast("Tomorrow's plan saved.");
+}
+
+async function saveWeeklyPlan() {
+  const previousWeeklyPlan = appData.plan.weeklyPlan;
+  const weeklyPlan = { ...previousWeeklyPlan };
+  document.querySelectorAll("#weekly-plan-rows .weekly-plan-input").forEach((input) => {
+    weeklyPlan[input.dataset.day] = {
+      ...weeklyPlan[input.dataset.day],
+      [input.dataset.field]: input.value.trim(),
+    };
+  });
+
+  const tomorrowDate = addDays(today, 1);
+  const tomorrowWeekday = getWeekdayForDate(tomorrowDate);
+  const tomorrowOverrides = [
+    appData.plan.tomorrow?.date === tomorrowDate ? appData.plan.tomorrow : null,
+    weeklyPlan[tomorrowDate],
+  ].filter(Boolean);
+  for (const override of tomorrowOverrides) {
+    for (const field of ["mti", "mtii", "evening"]) {
+      if (Object.prototype.hasOwnProperty.call(override, field)
+        && override[field] === previousWeeklyPlan[tomorrowWeekday]?.[field]) {
+        override[field] = weeklyPlan[tomorrowWeekday]?.[field] || "";
+      }
     }
   }
 
-  const createDaySelectors = (container, tasks, assignments, planType) => {
-    const daysContainer = document.createElement("div");
-    daysContainer.className = "plan-days";
-    container.appendChild(daysContainer);
-    days.forEach((day) => {
-      const dayDiv = document.createElement("div");
-      dayDiv.className = "plan-day";
-      const taskControl = planType === "monthly" ? `<input class="task-input" type="text" data-day="${day}" aria-label="${day} task">` : `<select class="task-select" data-day="${day}"></select>`;
-      dayDiv.innerHTML = `<span>${day.slice(0, 3)}</span>${taskControl}`;
-      daysContainer.appendChild(dayDiv);
-      if (planType === "monthly") {
-        dayDiv.querySelector(".task-input").value = assignments[day] || tasks[0] || "";
-        return;
-      }
-      const select = dayDiv.querySelector(".task-select");
-      tasks.forEach((task) => {
-        const option = document.createElement("option");
-        option.value = task;
-        option.textContent = task;
-        select.appendChild(option);
-      });
-      select.value = assignments[day] || tasks[0] || "";
-    });
-    const saveButton = document.createElement("button");
-    saveButton.className = "load-btn";
-    saveButton.textContent = "Save Plan";
-    saveButton.onclick = () => savePlan(planType, tasks, assignments);
-    container.appendChild(saveButton);
-  };
+  appData.plan.weeklyPlan = weeklyPlan;
 
-  const mainQuestTask = document.getElementById("mainQ-task");
-  const weeklyQuestTask = document.getElementById("eveningQ-task");
-  mainQuestTask.onclick = () => openQuestPlan("monthly", "Main Quest", monthlyTasks, appData.plan?.monthlyAssignments || {}, createDaySelectors);
-  weeklyQuestTask.onclick = () => openQuestPlan("weekly", "Weekly Quest", eveningTasks, weeklyAssignments, createDaySelectors);
-  [mainQuestTask, weeklyQuestTask].forEach((task) => {
-    task.onkeydown = (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        task.click();
+  const currentDayPlan = weeklyPlan[dayOfWeek];
+  if (currentDayPlan) {
+    for (const [groupId, config] of Object.entries(appData.plan.dailyQuestGroups)) {
+      const editor = config.planEditor;
+      if (!editor?.weeklyField) continue;
+      const value = currentDayPlan[editor.weeklyField];
+      if (editor.weeklyTaskId !== undefined) {
+        const task = config.tasks?.find((item) => item.id === editor.weeklyTaskId);
+        if (task && task.text !== value) {
+          appData.today.dailyQuests[groupId].completed[task.id] = false;
+          task.text = value;
+        }
+        continue;
       }
-    };
-  });
+
+      const groupState = appData.today.dailyQuests[groupId];
+      if (groupState.task !== value) {
+        groupState.task = value;
+        groupState.done = false;
+      }
+      if (value) delete groupState.planTaskRemoved;
+      else groupState.planTaskRemoved = true;
+    }
+  }
+
+  renderDailyQuests();
+  renderTodayPlanEditor();
+  await saveChanges();
+  showSaveToast("Weekly plan saved.");
+}
+
+async function saveMonthlyPlan() {
+  appData.plan.project = document.getElementById("monthly-plan-project").value;
+  appData.plan.monthlyPlan = Object.fromEntries(MONTHLY_PLAN_WEEKS.map((week) => [
+    week,
+    document.getElementById(`monthly-plan-${week.toLowerCase()}`).value.trim(),
+  ]));
+  if (USE_LOCAL_DATA) localStorage.setItem("tracker-selected-project", appData.plan.project);
+  await saveChanges();
+  showSaveToast("Monthly plan saved.");
+}
+
+function showSaveToast(message) {
+  const toast = document.getElementById("save-toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  window.clearTimeout(saveToastTimer);
+  saveToastTimer = window.setTimeout(() => {
+    toast.hidden = true;
+  }, 1000);
 }
 
 async function loadTools() {
@@ -834,7 +1575,7 @@ async function loadTools() {
   const randomButton = document.getElementById("random-tool");
   let tools = [];
   try {
-    const entries = (await dbx.filesListFolder({ path: "/tools" })).result.entries.filter((entry) => entry[".tag"] === "file");
+    const entries = (await listDataFolder("tools")).filter((entry) => entry[".tag"] === "file");
     tools = entries.filter((entry) => /\.(png|jpe?g|svg|mp3|mp4)$/i.test(entry.name)).slice(0, 12);
   } catch (error) {
     console.error("Error loading tools:", error);
@@ -846,10 +1587,11 @@ async function loadTools() {
   document.getElementById("breathing-tool").onclick = openBreathing;
 
   randomTools = tools.filter((tool) => tool.name.toLowerCase() !== "seven-minute-tool");
+  toolsList.querySelectorAll(".dynamic-tool-btn").forEach((button) => button.remove());
 
   tools.forEach((tool) => {
     const button = document.createElement("button");
-    button.className = "tool-btn";
+    button.className = "tool-btn dynamic-tool-btn";
     button.type = "button";
     button.textContent = tool.name.replace(/\.[^.]+$/, "");
     button.onclick = () => openTool(tool);
@@ -865,7 +1607,7 @@ function openRandomTool() {
 }
 
 async function openMoodLifter() {
-  const text = await fetchFile(dbx, "actionPlan/ml.md");
+  const text = await readDataFile("actionPlan/ml.md");
   const tasks = text
     .split(/\r?\n/)
     .map((line) => {
@@ -937,13 +1679,13 @@ async function openMoodLifter() {
 }
 
 async function openTool(tool) {
-  const response = await dbx.filesGetTemporaryLink({ path: tool.path_display });
+  const fileUrl = await getDataFileUrl(tool.path_display);
   const extension = tool.name.split(".").pop().toLowerCase();
   const mediaTag = extension === "mp3" ? "audio" : extension === "mp4" ? "video" : "img";
   openReward(`
     <div class="tool-modal">
       <h3>${tool.name.replace(/\.[^.]+$/, "")}</h3>
-      <${mediaTag} id="tool-media" src="${response.result.link}" controls autoplay></${mediaTag}>
+      <${mediaTag} id="tool-media" src="${fileUrl}" controls autoplay></${mediaTag}>
       <button id="tool-close" class="action-btn modal-close-btn" type="button">✔︎</button>
     </div>
   `);
@@ -951,14 +1693,14 @@ async function openTool(tool) {
 }
 
 async function openSevenMinuteBreathing() {
-  const response = await dbx.filesGetTemporaryLink({ path: "/tools/NoiseWave15.mp3" });
+  const fileUrl = await getDataFileUrl("tools/NoiseWave15.mp3");
   const duration = 7 * 60;
   rewardLockedUntil = Date.now() + duration * 1000;
   openReward(`
     <div class="tool-modal breathing-modal">
       <h3>7m</h3>
       <div class="breathing-ring" aria-label="Breathing animation"><span></span><span></span><span></span></div>
-      <audio id="breathing-audio" src="${response.result.link}" autoplay loop></audio>
+      <audio id="breathing-audio" src="${fileUrl}" autoplay loop></audio>
       <button id="breathing-close" class="action-btn modal-close-btn" type="button" disabled>07:00</button>
     </div>
   `);
@@ -1026,54 +1768,12 @@ function openWorryBox() {
   };
 }
 
-function openQuestPlan(planType, title, tasks, assignments, createDaySelectors) {
-  openReward(`<div id="quest-plan-modal" data-plan-type="${planType}"><h3>${title}</h3></div>`);
-  createDaySelectors(document.getElementById("quest-plan-modal"), tasks, assignments, planType);
-}
-
-async function savePlan(planType, availableTasks = [], currentAssignments = {}) {
-  const assignments = {};
-  const controlSelector = planType === "monthly" ? ".task-input" : ".task-select";
-  document.querySelectorAll(`#quest-plan-modal ${controlSelector}`).forEach((control) => {
-    assignments[control.dataset.day] = control.value.trim();
-  });
-
-  if (planType === "weekly") {
-    let newEveningText = "";
-    for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]) {
-      newEveningText += `[${day}] ${assignments[day] || "None"}\n`;
-    }
-    await saveFileToDropbox(dbx, "EveningTasks.md", newEveningText);
-    appData.plan = {
-      ...(appData.plan || {}),
-      weeklyTasks: [...new Set([...availableTasks, ...Object.values(assignments)].filter((task) => task && task !== "None"))],
-    };
-    Object.assign(currentAssignments, assignments);
-    appData.today.eveningQ = assignments[dayOfWeek] || "";
-    updateQuestText("eveningQ", appData.today.eveningQ);
-  } else {
-    appData.plan = { ...(appData.plan || {}), monthlyAssignments: assignments };
-    appData.today.mainQ = assignments[dayOfWeek] || "";
-    updateQuestText("mainQ", appData.today.mainQ);
-  }
-  await saveChanges();
-  closeReward();
-}
-
-function updateQuestText(taskType, text) {
-  const taskElement = document.getElementById(`${taskType}-task`);
-  if (text.includes("[")) renderLinkTask(taskElement, text);
-  else taskElement.textContent = text;
-}
-
 /* =========================
   UTILS
 ========================= */
-document.getElementById(`daily-stats`).onclick = async () => {
-  generateDayilyReport(appData);
-};
+document.getElementById("daily-stats").onclick = () => generateDayilyReport(appData);
 
-function generateDayilyReport(data) {
+async function generateDayilyReport(data) {
   const t = data.today;
   const now = new Date();
   const dateStr = now.toLocaleDateString("en-GB").replace(/\//g, "/").slice(0, 10);
@@ -1082,22 +1782,17 @@ function generateDayilyReport(data) {
   const foodParts = [];
   if (t.ifFoodPlan) foodParts.push("plan");
   if (t.ifWater) foodParts.push("h2o");
-  if (t.ifLimits) foodParts.push("lim");
   const foodLine = foodParts.join(", ");
 
   const text = `${dateStr}
-🎯 ${check(t.ifMorningQ)} ${check(t.ifMainQ)} ${check(t.ifEveningQ)}
-🌙 ${check(t.ifCleanUp)}
+🎯 ${check(isRoutineComplete(t))}
+🌙 ${check(t.limits?.net)} ${check(t.limits?.bed)} ${check(t.limits?.snacks)}
 😶 ${check(t.ifCheckIn)}
 🍽 ${foodLine}
 🏃 ${data.weekly.activityMinutes}`;
 
-  navigator.clipboard
-    .writeText(text)
-    .then(() => generateReward("", "random-img"))
-    .catch((err) => console.error("Clipboard error:", err));
-
-  return;
+  navigator.clipboard.writeText(text).catch((err) => console.error("Clipboard error:", err));
+  if (areDailyGoalsComplete(t)) await generateReward("comic");
 }
 
 function showScreen(id) {

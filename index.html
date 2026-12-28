@@ -14,33 +14,69 @@
   <body>
     <div id="app">
       <section class="screen" id="quests">
-        <div class="quest-block">
-          <h2>🌅 Side Quest</h2>
-          <div class="note"><i>for 15 min</i></div>
-          <div class="quest-line">
-            <div id="morningQ-task" class="task-item">...</div>
-            <button id="morningQ-btn" class="action-btn">✔︎</button>
-          </div>
-        </div>
-        <div class="quest-block">
-          <h2>🎯 Main Quest</h2>
-          <div class="quest-line">
-            <div id="mainQ-task" class="task-item quest-task" role="button" tabindex="0">...</div>
-            <button id="mainQ-btn" class="action-btn">✔︎</button>
-          </div>
-        </div>
-        <div class="quest-block">
-          <h2>🌙 Weekly Quest</h2>
-          <div class="quest-line">
-            <div id="eveningQ-task" class="task-item quest-task" role="button" tabindex="0">...</div>
-            <button id="eveningQ-btn" class="action-btn">✔︎</button>
+        <h2>🎯 Daily Quests</h2>
+        <div id="daily-quest-groups" class="daily-quest-groups"></div>
+        <div id="daily-quest-total" class="daily-quest-total">
+          <div class="daily-quest-time-bar">
+            <progress id="daily-quest-time-progress" class="daily-quest-time-progress" aria-label="Daily quest time progress"></progress>
+            <div class="daily-quest-time-labels">
+              <span aria-hidden="true">⏱</span>
+              <span id="daily-quest-remaining">0h 00m</span>
+            </div>
           </div>
         </div>
       </section>
-      <section class="screen" id="clean-up">
-        <h2>🌙 Clean-up</h2>
-        <ul id="evening-list"></ul>
-        <div id="evening-done" class="done"></div>
+      <section class="screen" id="weeklyPlan">
+        <h2>⏳ Planning</h2>
+        <div class="plan-tabs planning-tabs">
+          <button class="tab-btn active" data-tab="daily">Daily</button>
+          <button class="tab-btn" data-tab="weekly">Weekly</button>
+          <button class="tab-btn" data-tab="monthly">Monthly</button>
+        </div>
+        <div class="plan-content planning-content">
+          <div id="planning-daily-tab" class="tab-content active" data-tab="daily">
+            <div class="daily-plan-editor">
+              <div class="today-plan-date">
+                <span id="today-plan-date-label" class="today-plan-date-label"></span>
+                <h4 id="today-plan-heading" class="today-plan-heading">Today</h4>
+                <div class="today-plan-target-toggle">
+                  <span>Today</span>
+                  <label class="today-plan-switch">
+                    <input id="today-plan-target" type="checkbox" aria-label="Show tomorrow's plan" />
+                    <span class="today-plan-slider"></span>
+                  </label>
+                  <span>Tomorrow</span>
+                </div>
+              </div>
+              <div id="today-plan-tasks"></div>
+              <p id="today-plan-error" class="today-plan-error" role="alert" hidden>Task names cannot be empty.</p>
+            </div>
+            <button id="plan-save-daily" class="plan-save-icon" type="button" aria-label="Save today's plan">💾</button>
+          </div>
+          <div id="planning-weekly-tab" class="tab-content" data-tab="weekly">
+            <div class="weekly-plan-table-wrap">
+              <table class="weekly-plan-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Day</th>
+                    <th scope="col">MTI</th>
+                    <th scope="col">FD</th>
+                    <th scope="col">MTII</th>
+                    <th scope="col">ET</th>
+                  </tr>
+                </thead>
+                <tbody id="weekly-plan-rows"></tbody>
+              </table>
+            </div>
+            <button id="plan-save-weekly" class="plan-save-icon" type="button" aria-label="Save weekly plan">💾</button>
+          </div>
+          <div id="planning-monthly-tab" class="tab-content" data-tab="monthly">
+            <select id="monthly-plan-project" class="weekly-plan-project" aria-label="Current project"></select>
+            <div id="monthly-plan-weeks" class="monthly-plan-weeks"></div>
+            <button id="plan-save-monthly" class="plan-save-icon" type="button" aria-label="Save monthly plan">💾</button>
+          </div>
+        </div>
+        <div id="save-toast" class="save-toast" role="status" aria-live="polite" hidden></div>
       </section>
       <section class="screen" id="check-in">
         <h2>😶 Mood</h2>
@@ -52,6 +88,22 @@
           <button class="mood-btn" data-score="5">😄</button>
         </div>
 
+        <h2>🚫 Limits</h2>
+        <div class="quest-multi-block" id="limits-buttons">
+          <div class="quest-line">
+            <div class="task-item" data-limit-label="net">Net</div>
+            <button class="action-btn" type="button" data-limit="net">✔︎</button>
+          </div>
+          <div class="quest-line">
+            <div class="task-item" data-limit-label="bed">Bed</div>
+            <button class="action-btn" type="button" data-limit="bed">✔︎</button>
+          </div>
+          <div class="quest-line">
+            <div class="task-item" data-limit-label="snacks">Snacks</div>
+            <button class="action-btn" type="button" data-limit="snacks">✔︎</button>
+          </div>
+        </div>
+
         <h2>🍽︎ Food Plan</h2>
         <div class="quest-multi-block">
           <div class="quest-line">
@@ -61,10 +113,6 @@
           <div class="quest-line">
             <div id="water-task" class="task-item">H20</div>
             <button id="water-btn" class="action-btn">✔︎</button>
-          </div>
-          <div class="quest-line">
-            <div id="limits-task" class="task-item">Lim</div>
-            <button id="limits-btn" class="action-btn">✔︎</button>
           </div>
         </div>
 
@@ -80,8 +128,8 @@
         <div id="daily-stats" class="daily-stats">
           <div id="daily-stats-perfect" class="daily-stats-item">✨0</div>
           <div id="daily-stats-quests" class="daily-stats-item">🎯</div>
-          <div id="daily-stats-cleanUp" class="daily-stats-item">🌙</div>
           <div id="daily-stats-mood" class="daily-stats-item">😶</div>
+          <div id="daily-stats-limits" class="daily-stats-item">🚫</div>
           <div id="daily-stats-food" class="daily-stats-item">🍽︎</div>
           <div id="daily-stats-activityMinutes" class="daily-stats-item">🏃</div>
 
@@ -122,15 +170,16 @@
 
                 <svg viewBox="0 0 240 240">
                   <circle class="track" cx="120" cy="120" r="12" />
-                  <!-- <circle id="ring5" class="progress r5" cx="120" cy="120" r="12" /> -->
+                  <circle id="ring5" class="progress r5" cx="120" cy="120" r="12" />
                   <circle id="overlay5" class="overlay r5" cx="120" cy="120" r="12" />
                 </svg>
 
                 <!-- ICONS -->
-                <div class="icon i1">🎯</div>
-                <div class="icon i2">🌙</div>
-                <div class="icon i3">🍽︎</div>
-                <div class="icon i4">🏃</div>
+                <div class="icon i1">🏃</div>
+                <div class="icon i2">🍽︎</div>
+                <div class="icon i3">🚫</div>
+                <div class="icon i4">😶</div>
+                <div class="icon i5">🎯</div>
 
                 <!-- % -->
                 <div class="percentages">
@@ -138,6 +187,7 @@
                   <div id="p2">0%</div>
                   <div id="p3">0%</div>
                   <div id="p4">0%</div>
+                  <div id="p5">0%</div>
                 </div>
               </div>
               <!-- <button id="save-day" class="load-btn">Save Day</button> -->
@@ -212,9 +262,9 @@
 
     <nav class="bottom-nav">
       <button onclick="showScreen('quests')">🎯</button>
-      <button onclick="showScreen('clean-up')">🌙</button>
       <button onclick="showScreen('check-in')">⚡</button>
       <button onclick="showScreen('stats')">💡</button>
+      <button onclick="showScreen('weeklyPlan')">⏳</button>
       <button onclick="showScreen('action-plan')">🛠</button>
     </nav>
 

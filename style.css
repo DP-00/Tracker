@@ -51,12 +51,223 @@ section {
   margin-bottom: 3rem;
 }
 
+.daily-quest-groups,
+.daily-quest-total {
+  width: 100%;
+  max-width: 85vw;
+  margin: 0 auto;
+  font-size: 1.1em;
+}
+
+.daily-quest-group {
+  margin-bottom: 1.2rem;
+  background: var(--blue-dark);
+  border-radius: 1rem;
+}
+
+.daily-quest-group summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem 1.5rem;
+  gap: 1rem;
+  align-items: center;
+  padding: 1rem 1.5rem;
+  cursor: pointer;
+  list-style: none;
+  color: var(--grey3);
+  font-size: 0.6em;
+}
+
+.daily-quest-title {
+  min-width: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  opacity: 0.65;
+}
+
+.daily-quest-group.all-tasks-complete .daily-quest-title {
+  text-decoration: line-through;
+}
+
+.daily-quest-group summary::-webkit-details-marker {
+  display: none;
+}
+
+.daily-quest-group summary::after {
+  content: "\FF0B";
+  justify-self: center;
+  opacity: 0.55;
+}
+
+.daily-quest-group[open] summary::after {
+  content: "\2212";
+}
+
+.daily-quest-progress {
+  justify-self: center;
+  width: 4.5rem;
+  height: 0.6rem;
+  border: 0;
+  border-radius: 1rem;
+  overflow: hidden;
+  background: var(--grey2);
+}
+
+.daily-quest-progress::-webkit-progress-bar {
+  border-radius: 1rem;
+  background: var(--grey2);
+}
+
+.daily-quest-progress::-webkit-progress-value {
+  border-radius: 1rem;
+  background: var(--grey3);
+}
+
+.daily-quest-progress::-moz-progress-bar {
+  border-radius: 1rem;
+  background: var(--grey3);
+}
+
+.daily-quest-list {
+  padding: 0 1.5rem 1rem;
+}
+
+.daily-quest-row {
+  max-width: none;
+  margin: 0;
+  padding: 0.6rem 0;
+  gap: 1rem;
+}
+
+.daily-quest-item-text {
+  flex: 1;
+  text-align: left;
+  font-size: 0.75em;
+  order: 1;
+}
+
+.daily-quest-row.checked .daily-quest-item-text {
+  text-decoration: line-through;
+  opacity: 0.5;
+}
+
+.daily-quest-duration {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  opacity: 0.55;
+  font-size: 0.6em;
+}
+
+.quest-duration-input {
+  width: 6rem;
+  /* padding: 0.4rem; */
+  border: 1px solid var(--green1);
+  border-radius: 0.5rem;
+  background: var(--blue1);
+  color: var(--grey3);
+  text-align: right;
+  font-size: 1.2rem;
+}
+
+.daily-quest-total {
+  padding: 1rem 1.5rem;
+  color: var(--grey3);
+}
+
+.daily-quest-time-bar {
+  position: relative;
+  height: 2rem;
+}
+
+.daily-quest-time-progress {
+  display: block;
+  width: 100%;
+  height: 100%;
+  appearance: none;
+  border: 0;
+  border-radius: 1rem;
+  background: var(--grey2);
+}
+
+.daily-quest-time-progress::-webkit-progress-bar {
+  border-radius: 1rem;
+  background: var(--grey2);
+}
+
+.daily-quest-time-progress::-webkit-progress-value {
+  border-radius: 1rem;
+  background: var(--grey3);
+}
+
+.daily-quest-time-progress::-moz-progress-bar {
+  border-radius: 1rem;
+  background: var(--grey3);
+}
+
+.daily-quest-time-labels {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 0.6rem;
+  font-size: 0.65em;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.daily-quest-time-labels span {
+  color: #fff;
+  mix-blend-mode: difference;
+  line-height: 1.2;
+}
+
 .quest-multi-block {
   margin-bottom: 3rem;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 1rem;
+  width: fit-content;
+  max-width: 75vw;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+#check-in .mood-button-row {
+  padding-bottom: 2rem;
+}
+
+#check-in .quest-multi-block {
+  margin-bottom: 4rem;
+}
+
+#check-in > h2,
+#quests > h2 {
+  margin-bottom: 1.5rem;
+}
+
+#check-in .task-item,
+#check-in .minute-value {
+  font-size: 1.9rem;
+}
+
+#check-in .minute-value {
+  font-size: 2.4rem;
+}
+
+#limits-buttons {
+  max-width: 90vw;
+  gap: 0.5rem;
+}
+
+#limits-buttons .quest-line {
+  padding-left: 0.8rem;
+  padding-right: 0.8rem;
+}
+
+.quest-multi-block .quest-line {
+  margin: 0;
 }
 
 .quest-line {
@@ -80,7 +291,7 @@ section {
   display: flex;
   justify-content: center;
   gap: 1rem;
-  padding: 3rem 0 6rem 0;
+  padding-bottom: 1rem;
 }
 
 .mood-btn {
@@ -213,6 +424,7 @@ h2 {
   font-size: 3rem;
   text-align: center;
   position: relative;
+  margin-top: 1.2rem;
   margin-bottom: 1.2rem;
 }
 
@@ -579,15 +791,15 @@ input[type="checkbox"]:checked {
 
 /* optional checkmark */
 input[type="checkbox"]:checked::after {
-  content: "";
+  content: "\2713";
   position: absolute;
-  top: 0.2rem;
-  left: 0.6rem;
-  width: 0.6rem;
-  height: 1rem;
-  border: solid var(--blue1);
-  border-width: 0 0.2rem 0.2rem 0;
-  transform: rotate(45deg);
+  font-weight: 800;
+  top: 50%;
+  left: 50%;
+  color: var(--blue1);
+  font-size: 1.2rem;
+  line-height: 1;
+  transform: translate(-50%, -50%);
 }
 
 .task-row {
@@ -607,6 +819,23 @@ input[type="checkbox"] {
   width: 2.4rem;
   height: 2.4rem;
   margin-left: 1.5rem;
+}
+
+#daily-quest-groups .daily-quest-row input[type="checkbox"] {
+  order: 2;
+  flex: 0 0 auto;
+  width: 1.8rem;
+  height: 1.8rem;
+  margin: 0;
+  transform: none;
+}
+
+#daily-quest-groups .daily-quest-row input[type="checkbox"]::after {
+  font-size: 1.4rem;
+}
+
+#daily-quest-groups .daily-quest-duration {
+  order: 0;
 }
 
 .task-row span {
@@ -779,7 +1008,7 @@ svg {
 .percentages {
   position: absolute;
   left: 51%;
-  top: 77.5%;
+  top: 73%;
   transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column-reverse;
@@ -1010,37 +1239,255 @@ svg {
   min-height: 52vh;
 }
 
-.plan-days {
+.planning-tabs {
+  margin-bottom: 8rem;
+}
+
+#weeklyPlan .planning-content {
+  margin-top: 3rem;
+}
+
+.weekly-plan-project {
+  display: block;
+  width: min(60vw, 28rem);
+  margin: 0 auto 1rem;
+  padding: 0.5rem;
+  border: 1px solid var(--grey2);
+  border-radius: 0.5rem;
+  background: var(--blue-dark);
+  color: var(--grey3);
+  font-size: 0.7em;
+}
+
+.weekly-plan-input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--grey2);
+  border-radius: 0.5rem;
+  background: var(--blue-dark);
+  color: var(--grey3);
+  font-size: 0.8em;
+}
+
+.weekly-plan-table-wrap {
+  width: 100%;
+  margin-top: 1.2rem;
+  overflow-x: auto;
+}
+
+.weekly-plan-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.8em;
+}
+
+.weekly-plan-table th,
+.weekly-plan-table td {
+  padding: 0.4rem 0.2rem;
+  text-align: center;
+}
+
+.weekly-plan-table th:first-child {
+  width: 12%;
+}
+
+.weekly-plan-table td {
+  width: 22%;
+}
+
+.weekly-plan-table thead th {
+  font-size: 0.8em;
+}
+
+.weekly-plan-table tbody th {
+  font-size: 0.65em;
+}
+
+.weekly-plan-input {
+  padding: 0.45rem 0.25rem;
+  text-align: center;
+  font-size: 0.75em;
+}
+
+.daily-plan-editor h3 {
+  margin-bottom: 1rem;
+}
+
+.monthly-plan-weeks {
   display: flex;
   flex-direction: column;
+  gap: 1.2rem;
+}
+
+.monthly-plan-week {
+  display: grid;
+  grid-template-columns: minmax(3.6rem, 4.5rem) minmax(0, 1fr);
+  align-items: center;
   gap: 1rem;
 }
 
-.plan-day {
+.monthly-plan-week span {
+  display: block;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 0.8em;
+}
+
+.monthly-plan-input {
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+
+.today-plan-target-toggle {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 1rem;
-  background: var(--blue-dark);
-  border-radius: 0.5rem;
-  max-width: 75vw;
-  margin: 0 auto;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 0.8rem;
+  font-size: 0.75em;
 }
 
-.plan-day span {
-  font-weight: bold;
-  min-width: 60px;
+.today-plan-switch {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 5rem;
+  height: 2.8rem;
 }
 
-.task-select,
-.task-input {
-  width: min(60vw, 42rem);
-  background: var(--blue1);
-  color: var(--grey3);
+.today-plan-switch input {
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+
+.today-plan-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 2rem;
+  background: var(--grey2);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.today-plan-slider::before {
+  position: absolute;
+  bottom: 0.4rem;
+  left: 0.4rem;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--grey3);
+  content: "";
+  transition: transform 0.2s;
+}
+
+.today-plan-switch input:checked + .today-plan-slider {
+  background: var(--blue2);
+}
+
+.today-plan-switch input:checked + .today-plan-slider::before {
+  transform: translateX(2.2rem);
+}
+
+.today-plan-switch input:focus-visible + .today-plan-slider {
+  outline: 2px solid var(--blue-text);
+  outline-offset: 2px;
+}
+
+.plan-save-icon {
+  display: block;
+  width: 3.6rem;
+  height: 3.6rem;
+  margin: 1.2rem auto 0;
+  padding: 0;
   border: 1px solid var(--grey2);
+  border-radius: 0.8rem;
+  background: var(--blue2);
+  color: var(--grey3);
+  font-size: 1.2em;
+  cursor: pointer;
+}
+
+.today-plan-heading {
+  margin-top: 0.3rem;
+  text-align: center;
+  font-size: 0.9em;
+}
+
+.today-plan-date {
+  margin-bottom: 2rem;
+  text-align: center;
+}
+
+.today-plan-date-label {
+  font-size: 0.8em;
+  letter-spacing: 0.08em;
+}
+
+.today-plan-section {
+  margin-bottom: 1.5rem;
+}
+
+.today-plan-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.8rem;
+}
+
+.today-plan-section-heading h4 {
+  margin-bottom: 0.5rem;
+  font-size: 0.8em;
+}
+
+.today-plan-add {
+  width: 2.8rem;
+  height: 2.8rem;
+  border: 1px solid var(--grey2);
+  border-radius: 50%;
+  background: var(--blue-dark);
+  color: var(--grey3);
+  font-size: 1em;
+}
+
+.today-plan-task-list {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.today-plan-task-row input {
+  width: 100%;
+  min-width: 0;
   padding: 0.5rem;
+  border: 1px solid var(--grey2);
   border-radius: 0.5rem;
-  font-size: 1.6rem;
+  background: var(--blue-dark);
+  color: var(--grey3);
+}
+
+.today-plan-error {
+  margin-top: 0.4rem;
+  font-size: 0.7em;
+}
+
+.save-toast {
+  position: fixed;
+  z-index: 1000;
+  bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  max-width: calc(100vw - 3rem);
+  padding: 1rem 2rem;
+  transform: translateX(-50%);
+  border: 1px solid var(--blue2);
+  border-radius: 1rem;
+  background: var(--blue-dark);
+  color: var(--blue-text);
+  box-shadow: 0 0.4rem 1.2rem rgba(0, 0, 0, 0.4);
+  text-align: center;
 }
 
 .quest-task a,
